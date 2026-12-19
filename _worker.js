@@ -204,6 +204,8 @@ export default {
 		} else if (path.search(exp4) === 0) {
 			const newUrl = path.replace(/(?<=com\/.+?\/.+?)\/(.+?\/)/, '@$1').replace(/^(?:https?:\/\/)?raw\.(?:githubusercontent|github)\.com/, 'https://cdn.jsdelivr.net/gh') // 修改为jsDelivr镜像URL
 			return Response.redirect(newUrl, 302) // 重定向到新的URL
+		} else if (/^https?:\/\/([a-z0-9-]+\.)*(github\.com|githubusercontent\.com|githubassets\.com|ghcr\.io)(\/|$)/i.test(path)) {
+			return httpHandler(request, path)
 		} else {
 			if (env.URL302) {
 				return Response.redirect(env.URL302, 302);
