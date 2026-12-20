@@ -198,6 +198,9 @@ export default {
 		}
 		// cfworker 会把路径中的 `//` 合并成 `/`
 		path = urlObj.href.substr(urlObj.origin.length + PREFIX.length).replace(/^https?:\/+/, 'https://')
+		if (/\/releases\/latest$/i.test(path)) path = path.replace(/\/releases\/latest$/i, '/releases')
+		const __portal = path.match(/^(?:https?:\/\/)?github\.com\/([^\/]+)\/([^\/]+?)(?:\/releases(?:\/tag\/([^\/?#]+))?)?(?:[?#].*)?$/i)
+		if (__portal) return await portalResponse(__portal[1], __portal[2], __portal[3])
 		if (path.search(exp1) === 0 || path.search(exp5) === 0 || path.search(exp6) === 0 || path.search(exp3) === 0 || path.search(exp4) === 0) {
 			return httpHandler(request, path) // 处理符合正则的请求
 		} else if (path.search(exp2) === 0) {
@@ -580,4 +583,105 @@ async function nginx() {
 	</html>
 	`
 	return text;
+}
+
+
+/* ================= 下载门户（方案 B） ================= */
+function __esc(t) {
+	return String(t).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
+}
+
+function __page(owner, repo, tag, files, tags, err) {
+	const rows = files.length
+		? files
+				.map(
+					(f) =>
+						`<a class="row" href="/${f.href}"><span class="nm">${__esc(f.name)}</span><span class="go">下载 ↓</span></a>`,
+				)
+				.join('')
+		: `<div class="empty">${err ? __esc(err) : '这个版本没有可下载的文件，或者仓库不存在。'}</div>`
+
+	const tagbar = tags.length
+		? `<div class="tagbar"><span>其他版本：</span>${tags
+				.slice(1, 11)
+				.map((t) => `<a href="/https://github.com/${owner}/${repo}/releases/tag/${encodeURIComponent(t)}">${__esc(t)}</a>`)
+				.join('')}</div>`
+		: ''
+
+	return new Response(
+		`<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${__esc(owner)}/${__esc(repo)}</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--fg:#1f2328;--mut:#656d76;--line:#d0d7de;--acc:#0969da}
+@media(prefers-color-scheme:dark){:root{--bg:#0d1117;--card:#161b22;--fg:#e6edf3;--mut:#8b949e;--line:#30363d;--acc:#58a6ff}}
+*{box-sizing:border-box}
+body{margin:0;padding:20px 16px 40px;background:var(--bg);color:var(--fg);font:15px/1.6 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
+.wrap{max-width:680px;margin:0 auto}
+h1{font-size:18px;margin:0 0 4px;word-break:break-all}
+.sub{color:var(--mut);font-size:13px;margin-bottom:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.row{display:flex;align-items:center;gap:12px;padding:14px 16px;border-bottom:1px solid var(--line);text-decoration:none;color:var(--fg)}
+.row:last-child{border-bottom:0}
+.row:active{background:rgba(127,127,127,.12)}
+.nm{flex:1;word-break:break-all;font-size:14px}
+.go{color:var(--acc);font-size:13px;white-space:nowrap}
+.empty{padding:20px 16px;color:var(--mut);font-size:14px}
+.tagbar{margin-top:16px;font-size:13px;color:var(--mut);line-height:2}
+.tagbar a{color:var(--acc);text-decoration:none;margin-right:10px}
+.foot{margin-top:24px;font-size:12px;color:var(--mut);text-align:center}
+</style></head><body><div class="wrap">
+<h1>${__esc(owner)}/${__esc(repo)}</h1>
+<div class="sub">${tag ? '当前版本：' + __esc(tag) : ''}</div>
+<div class="card">${rows}</div>
+${tagbar}
+<div class="foot">via gh-proxy</div>
+</div></body></html>`,
+		{ headers: { 'content-type': 'text/html; charset=UTF-8', 'cache-control': 'public, max-age=300' } },
+	)
+}
+
+async function __getAtomTags(owner, repo) {
+	try {
+		const r = await fetch(`https://github.com/${owner}/${repo}/releases.atom`, {
+			headers: { 'user-agent': 'Mozilla/5.0' },
+			cf: { cacheTtl: 300 },
+		})
+		if (!r.ok) return []
+		const xml = await r.text()
+		const out = []
+		for (const m of xml.matchAll(/\/releases\/tag\/([^"<]+)/g)) {
+			const t = decodeURIComponent(m[1])
+			if (!out.includes(t)) out.push(t)
+		}
+		return out
+	} catch (e) {
+		return []
+	}
+}
+
+async function portalResponse(owner, repo, tagHint) {
+	const tags = await __getAtomTags(owner, repo)
+	let tag = tagHint && tagHint !== 'latest' ? tagHint : tags[0]
+	if (!tag) return __page(owner, repo, '', [], tags, '没有找到 release，或者仓库名写错了。')
+
+	let files = []
+	try {
+		const r = await fetch(`https://github.com/${owner}/${repo}/releases/expanded_assets/${encodeURIComponent(tag)}`, {
+			headers: { 'user-agent': 'Mozilla/5.0' },
+			cf: { cacheTtl: 300 },
+		})
+		if (r.ok) {
+			const html = await r.text()
+			const seen = new Set()
+			for (const m of html.matchAll(/href="(\/[^"]*?\/releases\/download\/[^"]+)"/g)) {
+				let href = m[1].replace(/^\/(https?:)/, '$1')
+				if (!/^https?:\/\//.test(href)) href = 'https://github.com' + href
+				const name = decodeURIComponent(href.split('/').pop())
+				if (seen.has(name)) continue
+				seen.add(name)
+				files.push({ name, href })
+			}
+		}
+	} catch (e) {}
+	return __page(owner, repo, tag, files, tags)
 }
