@@ -142,6 +142,13 @@ async function proxy(urlObj, reqInit) {
 	resHdrNew.delete('content-security-policy-report-only') // 删除报告模式的安全策略头
 	resHdrNew.delete('clear-site-data') // 删除清除站点数据的头
 
+	if (urlObj.pathname.includes('expanded_assets') && (resHdrNew.get('content-type') || '').includes('text/html')) {
+		let html = await res.text()
+		html = html.replace(/href="(\/(?!\/)[^"]*)"/g, 'href="/https://github.com$1"')
+		resHdrNew.delete('content-length')
+		return new Response(html, { status, headers: resHdrNew })
+	}
+
 	return new Response(res.body, {
 		status,
 		headers: resHdrNew,
